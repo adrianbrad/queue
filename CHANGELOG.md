@@ -1,3 +1,13 @@
+## v1.7.3 (2026-12-14)
+
+### Fix
+
+- **circular**: When `Offer` overwrites the oldest item in a full queue, `Peek` and `Get` now return the oldest remaining item. This preserves FIFO order and prevents a subsequent `Offer` from discarding another item after a `Get`. Thanks @bardrop (#100).
+
+### CI
+
+- Release provenance is available through `gh attestation download`. The workflow no longer tries to attach the bundle after GitHub has made the release immutable (#99).
+
 ## v1.7.2 (2026-11-07)
 
 ### Docs
