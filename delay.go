@@ -185,6 +185,14 @@ func (dq *Delay[T]) Reset() {
 	dq.lock.Lock()
 	defer dq.lock.Unlock()
 
+	// Drop references in the old slots; otherwise pointer T stays reachable
+	// via the backing array until a future Offer overwrites each slot.
+	var zero delayed[T]
+
+	for i := range dq.items.items {
+		dq.items.items[i] = zero
+	}
+
 	dq.items.items = dq.items.items[:0]
 
 	for _, e := range dq.initial {

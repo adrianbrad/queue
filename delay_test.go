@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"sort"
 	"sync"
 	"testing"
@@ -38,6 +39,7 @@ func TestDelay(t *testing.T) {
 	t.Run("Clear", testDelayClear)
 	t.Run("Iterator", testDelayIterator)
 	t.Run("Reset", testDelayReset)
+	t.Run("ResetReleasesExtras", testDelayResetReleasesExtras)
 	t.Run("MarshalJSON", testDelayMarshalJSON)
 	t.Run("CapacityLesserThanLenElems", testDelayCapacityLesserThanLenElems)
 }
@@ -382,6 +384,59 @@ func testDelayReset(t *testing.T) {
 	if delayQueue.Contains(delayed{ID: 99, At: base.Add(time.Second)}) {
 		t.Fatal("Reset did not drop Offered element")
 	}
+}
+
+func testDelayResetReleasesExtras(t *testing.T) {
+	t.Parallel()
+
+	type payload struct{ at time.Time }
+
+	var dq *queue.Delay[*payload]
+
+	finalized := make(chan struct{}, 5)
+
+	func() {
+		// 2 initial elems, then Offer 5 more with finalizers. Reset
+		// should make the extras reclaimable.
+		now := time.Now()
+
+		dq = queue.NewDelay(
+			[]*payload{{at: now}, {at: now.Add(time.Second)}},
+			func(p *payload) time.Time { return p.at },
+		)
+
+		for i := 2; i <= 6; i++ {
+			p := &payload{at: now.Add(time.Duration(i) * time.Second)}
+			runtime.SetFinalizer(p, func(*payload) {
+				finalized <- struct{}{}
+			})
+
+			if err := dq.Offer(p); err != nil {
+				t.Fatalf("offer: %v", err)
+			}
+		}
+
+		dq.Reset()
+	}()
+
+	deadline := time.After(time.Second)
+
+	count := 0
+	for count < 5 {
+		runtime.GC() //nolint:revive // explicit GC needed to drive finalizer
+
+		select {
+		case <-finalized:
+			count++
+		case <-deadline:
+			runtime.KeepAlive(dq)
+			t.Fatalf("only %d/5 extra payloads finalized after Reset", count)
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	runtime.KeepAlive(dq)
 }
 
 func testDelayMarshalJSON(t *testing.T) {
