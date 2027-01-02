@@ -122,7 +122,10 @@ func NewPriority[T comparable](
 			return lessFunc(elementsHeap.elems[i], elementsHeap.elems[j])
 		})
 
-		elementsHeap.elems = elementsHeap.elems[:*options.capacity]
+		// Copy the kept elements into a slice of their own; otherwise the
+		// trimmed ones stay reachable via the backing array.
+		elementsHeap.elems = make([]T, *options.capacity)
+		copy(elementsHeap.elems, heapElems)
 	}
 
 	heap.Init(elementsHeap)
