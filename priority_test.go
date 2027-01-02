@@ -34,6 +34,7 @@ func TestPriority(t *testing.T) {
 	t.Run("MarshalJSON", testPriorityMarshalJSON)
 	t.Run("NegativeCapacity", testPriorityNegativeCapacity)
 	t.Run("ResetReleasesExtras", testPriorityResetReleasesExtras)
+	t.Run("CapacityReleasesTrimmed", testPriorityCapacityReleasesTrimmed)
 }
 
 func testPriorityGetReleasesReference(t *testing.T) {
@@ -84,7 +85,10 @@ func testPriorityGetReleasesReference(t *testing.T) {
 func testPriorityResetReleasesExtras(t *testing.T) {
 	t.Parallel()
 
-	type payload struct{ id int }
+	type payload struct {
+		id int
+		_  *int // keeps payloads out of the tiny allocator, which shares blocks
+	}
 
 	var pq *queue.Priority[*payload]
 
@@ -126,6 +130,58 @@ func testPriorityResetReleasesExtras(t *testing.T) {
 		case <-deadline:
 			runtime.KeepAlive(pq)
 			t.Fatalf("only %d/5 extra payloads finalized after Reset", count)
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	runtime.KeepAlive(pq)
+}
+
+func testPriorityCapacityReleasesTrimmed(t *testing.T) {
+	t.Parallel()
+
+	type payload struct{ at time.Time }
+
+	var pq *queue.Priority[*payload]
+
+	finalized := make(chan struct{}, 5)
+
+	func() {
+		// 7 elems with a capacity of 2. The 5 that do not fit should be
+		// reclaimable while the queue is still in use.
+		now := time.Now()
+		elems := make([]*payload, 7)
+
+		for i := range elems {
+			elems[i] = &payload{at: now.Add(time.Duration(i) * time.Second)}
+
+			if i >= 2 {
+				runtime.SetFinalizer(elems[i], func(*payload) {
+					finalized <- struct{}{}
+				})
+			}
+		}
+
+		pq = queue.NewPriority(
+			elems,
+			func(a, b *payload) bool { return a.at.Before(b.at) },
+			queue.WithCapacity(2),
+		)
+	}()
+
+	deadline := time.After(time.Second)
+
+	count := 0
+	for count < 5 {
+		runtime.GC() //nolint:revive // explicit GC needed to drive finalizer
+
+		select {
+		case <-finalized:
+			count++
+		case <-deadline:
+			runtime.KeepAlive(pq)
+			t.Fatalf("only %d/5 trimmed payloads finalized", count)
 		default:
 			time.Sleep(10 * time.Millisecond)
 		}
